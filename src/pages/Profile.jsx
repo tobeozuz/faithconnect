@@ -59,10 +59,10 @@ export default function Profile() {
       </form>
 
       <div className="card muted-card">
-        <strong>Coming soon</strong>
+        <strong>Explore more</strong>
         <p className="muted" style={{ marginTop: 6 }}>
           Testimonies, Direct Messages, Music &amp; Movies, Giving, and Live &amp; Discovery are
-          planned in later builds, per the Faith Connect roadmap.
+          all live — tap "More" in the bottom nav to find them.
         </p>
       </div>
     </div>

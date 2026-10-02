@@ -7,6 +7,11 @@ import Feed from './pages/Feed'
 import PrayerWall from './pages/PrayerWall'
 import Devotional from './pages/Devotional'
 import Profile from './pages/Profile'
+import Testimonies from './pages/Testimonies'
+import Messages from './pages/Messages'
+import Media from './pages/Media'
+import Giving from './pages/Giving'
+import LiveDiscovery from './pages/LiveDiscovery.jsx'
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth()
@@ -60,6 +65,13 @@ function AppRoutes() {
         <Route index element={<Feed />} />
         <Route path="prayer-wall" element={<PrayerWall />} />
         <Route path="devotional" element={<Devotional />} />
+        <Route path="testimonies" element={<Testimonies />} />
+        <Route path="messages" element={<Messages />} />
+        <Route path="messages/:conversationId" element={<Messages />} />
+        <Route path="media" element={<Media />} />
+        <Route path="giving" element={<Giving />} />
+        <Route path="live" element={<LiveDiscovery />} />
+        <Route path="live/:sessionId" element={<LiveDiscovery />} />
         <Route path="profile" element={<Profile />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

@@ -11,11 +11,35 @@ const SESSION_KEY = 'faithconnect_mock_session_v1'
 function loadDb() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) return JSON.parse(raw)
+    if (raw) return migrateDb(JSON.parse(raw))
   } catch {
     /* ignore */
   }
   return seedDb()
+}
+
+// Fills in any new collections for people who already have an older copy of
+// the mock DB saved in their browser (from before steps 4-8 were added).
+function migrateDb(db) {
+  let changed = false
+  if (!db.testimonies) {
+    db.testimonies = []
+    changed = true
+  }
+  if (!db.conversations) {
+    db.conversations = {}
+    changed = true
+  }
+  if (!db.messages) {
+    db.messages = {}
+    changed = true
+  }
+  if (!db.liveSessions) {
+    db.liveSessions = []
+    changed = true
+  }
+  if (changed) saveDb(db)
+  return db
 }
 
 function seedDb() {
@@ -30,6 +54,17 @@ function seedDb() {
         bio: 'Following Jesus one day at a time. Lagos 🇳🇬',
         avatarColor: '#7c5cff',
         createdAt: now - 1000 * 60 * 60 * 24 * 10,
+        verifiedHost: false,
+      },
+      'seed-user-2': {
+        uid: 'seed-user-2',
+        email: 'pastor.daniel@example.com',
+        password: 'password123',
+        name: 'Pastor Daniel Okafor',
+        bio: 'Teaching the Word, one session at a time. Lead Pastor, Rivers of Life.',
+        avatarColor: '#3fb27f',
+        createdAt: now - 1000 * 60 * 60 * 24 * 30,
+        verifiedHost: true,
       },
     },
     posts: [
@@ -58,6 +93,57 @@ function seedDb() {
         answered: false,
       },
     ],
+    testimonies: [
+      {
+        id: 'testimony-1',
+        uid: 'seed-user-2',
+        authorName: 'Pastor Daniel Okafor',
+        text: 'Three months ago our church believed God for a new building. This week we signed the papers — debt free. God is faithful!',
+        mediaType: 'text',
+        mediaUrl: '',
+        createdAt: now - 1000 * 60 * 60 * 48,
+        encouragedBy: {},
+        encouragedCount: 12,
+      },
+    ],
+    conversations: {},
+    messages: {},
+    liveSessions: [
+      {
+        id: 'live-1',
+        hostUid: 'seed-user-2',
+        hostName: 'Pastor Daniel Okafor',
+        title: 'Walking in Faith: A Study in Hebrews 11',
+        category: 'discovery',
+        status: 'scheduled',
+        scheduledFor: now + 1000 * 60 * 60 * 24,
+        startedAt: null,
+        endedAt: null,
+        replayUrl: '',
+        chat: [],
+      },
+      {
+        id: 'live-2',
+        hostUid: 'seed-user-2',
+        hostName: 'Pastor Daniel Okafor',
+        title: 'Sunday Replay: The Power of Gratitude',
+        category: 'discovery',
+        status: 'ended',
+        scheduledFor: now - 1000 * 60 * 60 * 72,
+        startedAt: now - 1000 * 60 * 60 * 72,
+        endedAt: now - 1000 * 60 * 60 * 71,
+        replayUrl: 'https://www.youtube.com/embed/2vGOm6_8vjw',
+        chat: [
+          {
+            id: 'chatmsg-1',
+            uid: 'seed-user-1',
+            authorName: 'Grace Adeyemi',
+            text: 'This blessed me so much 🙌',
+            createdAt: now - 1000 * 60 * 60 * 71,
+          },
+        ],
+      },
+    ],
     devotionalOpens: {},
   }
   localStorage.setItem(STORAGE_KEY, JSON.stringify(db))
@@ -73,7 +159,15 @@ function uid() {
 }
 
 // ---- fake pub/sub so pages can "subscribe" like Firestore onSnapshot ----
-const listeners = { posts: new Set(), prayers: new Set(), auth: new Set() }
+const listeners = {
+  posts: new Set(),
+  prayers: new Set(),
+  auth: new Set(),
+  testimonies: new Set(),
+  conversations: new Set(),
+  messages: new Set(),
+  liveSessions: new Set(),
+}
 
 function notify(key) {
   listeners[key].forEach((cb) => cb())
@@ -286,6 +380,202 @@ export const mockBackend = {
     const db = loadDb()
     const dates = (db.devotionalOpens && db.devotionalOpens[userUid]) || []
     return computeStreak(dates)
+  },
+
+  // ---------- PEOPLE DIRECTORY (for starting DMs) ----------
+  listUsers() {
+    const db = loadDb()
+    return Object.values(db.users).map((u) => ({
+      uid: u.uid,
+      name: u.name,
+      avatarColor: u.avatarColor,
+      verifiedHost: !!u.verifiedHost,
+    }))
+  },
+
+  // ---------- TESTIMONIES ----------
+  subscribeTestimonies(cb) {
+    const handler = () =>
+      cb(loadDb().testimonies.slice().sort((a, b) => b.createdAt - a.createdAt))
+    listeners.testimonies.add(handler)
+    handler()
+    return () => listeners.testimonies.delete(handler)
+  },
+
+  async createTestimony({ uid: userUid, authorName, text, mediaType, mediaUrl }) {
+    const db = loadDb()
+    const testimony = {
+      id: uid(),
+      uid: userUid,
+      authorName,
+      text,
+      mediaType: mediaType || 'text',
+      mediaUrl: mediaUrl || '',
+      createdAt: Date.now(),
+      encouragedBy: {},
+      encouragedCount: 0,
+    }
+    db.testimonies.push(testimony)
+    saveDb(db)
+    notify('testimonies')
+    return testimony
+  },
+
+  async encourageTestimony(testimonyId, userUid) {
+    const db = loadDb()
+    const t = db.testimonies.find((x) => x.id === testimonyId)
+    if (!t) return
+    t.encouragedBy = t.encouragedBy || {}
+    if (t.encouragedBy[userUid]) return
+    t.encouragedBy[userUid] = true
+    t.encouragedCount = (t.encouragedCount || 0) + 1
+    saveDb(db)
+    notify('testimonies')
+  },
+
+  // ---------- DIRECT MESSAGES ----------
+  subscribeConversations(userUid, cb) {
+    const handler = () => {
+      const db = loadDb()
+      const list = Object.values(db.conversations)
+        .filter((c) => c.participantUids.includes(userUid))
+        .sort((a, b) => (b.lastMessageAt || 0) - (a.lastMessageAt || 0))
+      cb(list)
+    }
+    listeners.conversations.add(handler)
+    handler()
+    return () => listeners.conversations.delete(handler)
+  },
+
+  async getOrCreateConversation(userAUid, userAName, userBUid, userBName) {
+    const db = loadDb()
+    const existing = Object.values(db.conversations).find(
+      (c) =>
+        c.participantUids.length === 2 &&
+        c.participantUids.includes(userAUid) &&
+        c.participantUids.includes(userBUid)
+    )
+    if (existing) return existing
+    const id = uid()
+    const convo = {
+      id,
+      participantUids: [userAUid, userBUid],
+      participantNames: { [userAUid]: userAName, [userBUid]: userBName },
+      lastMessage: '',
+      lastMessageAt: Date.now(),
+    }
+    db.conversations[id] = convo
+    db.messages[id] = []
+    saveDb(db)
+    notify('conversations')
+    return convo
+  },
+
+  subscribeMessages(conversationId, cb) {
+    const handler = () => {
+      const db = loadDb()
+      cb((db.messages[conversationId] || []).slice().sort((a, b) => a.createdAt - b.createdAt))
+    }
+    listeners.messages.add(handler)
+    handler()
+    return () => listeners.messages.delete(handler)
+  },
+
+  async sendMessage(conversationId, { uid: userUid, authorName, text, isPrayerRequest }) {
+    const db = loadDb()
+    if (!db.messages[conversationId]) db.messages[conversationId] = []
+    const message = {
+      id: uid(),
+      uid: userUid,
+      authorName,
+      text,
+      isPrayerRequest: !!isPrayerRequest,
+      createdAt: Date.now(),
+    }
+    db.messages[conversationId].push(message)
+    if (db.conversations[conversationId]) {
+      db.conversations[conversationId].lastMessage = isPrayerRequest ? '🙏 Pray for me' : text
+      db.conversations[conversationId].lastMessageAt = message.createdAt
+    }
+    saveDb(db)
+    notify('messages')
+    notify('conversations')
+    return message
+  },
+
+  // ---------- LIVE + DISCOVERY ----------
+  subscribeLiveSessions(cb) {
+    const handler = () =>
+      cb(
+        loadDb()
+          .liveSessions.slice()
+          .sort((a, b) => (b.startedAt || b.scheduledFor || 0) - (a.startedAt || a.scheduledFor || 0))
+      )
+    listeners.liveSessions.add(handler)
+    handler()
+    return () => listeners.liveSessions.delete(handler)
+  },
+
+  async goLive({ uid: userUid, hostName, title, category }) {
+    const db = loadDb()
+    const session = {
+      id: uid(),
+      hostUid: userUid,
+      hostName,
+      title,
+      category: category || 'live', // 'live' = spontaneous, 'discovery' = scheduled teaching
+      status: 'live',
+      scheduledFor: null,
+      startedAt: Date.now(),
+      endedAt: null,
+      replayUrl: '',
+      chat: [],
+    }
+    db.liveSessions.push(session)
+    saveDb(db)
+    notify('liveSessions')
+    return session
+  },
+
+  async scheduleSession({ uid: userUid, hostName, title, scheduledFor }) {
+    const db = loadDb()
+    const session = {
+      id: uid(),
+      hostUid: userUid,
+      hostName,
+      title,
+      category: 'discovery',
+      status: 'scheduled',
+      scheduledFor,
+      startedAt: null,
+      endedAt: null,
+      replayUrl: '',
+      chat: [],
+    }
+    db.liveSessions.push(session)
+    saveDb(db)
+    notify('liveSessions')
+    return session
+  },
+
+  async endSession(sessionId) {
+    const db = loadDb()
+    const session = db.liveSessions.find((s) => s.id === sessionId)
+    if (!session) return
+    session.status = 'ended'
+    session.endedAt = Date.now()
+    saveDb(db)
+    notify('liveSessions')
+  },
+
+  async sendLiveChatMessage(sessionId, { uid: userUid, authorName, text }) {
+    const db = loadDb()
+    const session = db.liveSessions.find((s) => s.id === sessionId)
+    if (!session) return
+    session.chat = session.chat || []
+    session.chat.push({ id: uid(), uid: userUid, authorName, text, createdAt: Date.now() })
+    saveDb(db)
+    notify('liveSessions')
   },
 }
 
