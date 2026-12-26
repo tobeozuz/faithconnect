@@ -5,6 +5,25 @@
 // real Firestore-backed service in firestoreBackend.js — swap happens
 // transparently in dataService.js.
 
+// Private windows and some embedded previews block localStorage. Fall back to memory.
+const memory = {}
+const localStorage = {
+  getItem(k) {
+    try { return window.localStorage.getItem(k) ?? memory[k] ?? null } catch { return memory[k] ?? null }
+  },
+  setItem(k, v) {
+    try { window.localStorage.setItem(k, v); delete memory[k] }
+    catch (e) {
+      if (e?.name === 'QuotaExceededError') throw new Error('This device is out of space for more posts. Try a smaller photo.')
+      memory[k] = v
+    }
+  },
+  removeItem(k) {
+    delete memory[k]
+    try { window.localStorage.removeItem(k) } catch { /* blocked */ }
+  },
+}
+
 const STORAGE_KEY = 'faithconnect_mock_db_v1'
 const SESSION_KEY = 'faithconnect_mock_session_v1'
 
@@ -22,6 +41,26 @@ function loadDb() {
 // the mock DB saved in their browser (from before steps 4-8 were added).
 function migrateDb(db) {
   let changed = false
+  if (db.users['seed-user-2']?.avatar === 'read') { db.users['seed-user-2'].avatar = 'guitar'; changed = true }
+  // Prayer requests now live in the feed.
+  if (db.prayers) {
+    for (const p of db.prayers) {
+      if (p.id === 'prayer-1') continue
+      db.posts.push({ id: p.id, uid: p.uid, authorName: p.authorName, kind: 'prayer', anonymous: !!p.anonymous, answered: !!p.answered, text: p.text, verse: '', imageUrl: '', createdAt: p.createdAt, reactions: { praying: p.prayingCount || 0, onFire: 0, blessed: 0, amen: 0 }, reactedBy: Object.fromEntries(Object.keys(p.prayedBy || {}).map((u) => [u, 'praying'])) })
+    }
+    delete db.prayers
+    db.posts.push(...samplePosts(Date.now()))
+    changed = true
+  }
+  // Older copies of the demo data: give the sample people their new faces and
+  // drop a replay video that no longer exists.
+  const faces = { 'seed-user-1': 'pray', 'seed-user-2': 'guitar' }
+  for (const id in faces) {
+    if (db.users?.[id] && db.users[id].avatar === undefined) { db.users[id].avatar = faces[id]; changed = true }
+  }
+  for (const s of db.liveSessions || []) {
+    if (s.replayUrl?.includes('2vGOm6_8vjw')) { s.replayUrl = ''; changed = true }
+  }
   if (!db.testimonies) {
     db.testimonies = []
     changed = true
@@ -42,27 +81,33 @@ function migrateDb(db) {
   return db
 }
 
+function samplePosts(now) {
+  const h = 1000 * 60 * 60
+  const base = { verse: '', imageUrl: '', reactedBy: {}, anonymous: false, answered: false }
+  return [
+    { ...base, id: 'post-2', uid: 'seed-user-2', authorName: 'Pastor Daniel Okafor', kind: 'word', text: "You don't need the whole map this week. Take the next faithful step, then look up again.", verse: 'Psalm 119:105', createdAt: now - 7 * h, reactions: { praying: 1, onFire: 9, blessed: 6, amen: 14 } },
+    { ...base, id: 'post-3', uid: 'seed-user-1', authorName: 'Grace Adeyemi', kind: 'prayer', text: 'Please pray for my job interview this Friday. Asking God for favour.', createdAt: now - 20 * h, reactions: { praying: 4, onFire: 0, blessed: 1, amen: 3 } },
+    { ...base, id: 'post-4', uid: 'seed-user-2', authorName: 'Pastor Daniel Okafor', kind: 'story', text: 'A young man told me he only came to church for the rice. That was two years ago. Last Sunday he led the opening prayer.', createdAt: now - 30 * h, reactions: { praying: 0, onFire: 11, blessed: 17, amen: 8 } },
+  ]
+}
+
 function seedDb() {
   const now = Date.now()
   const db = {
     users: {
       'seed-user-1': {
         uid: 'seed-user-1',
-        email: 'grace@example.com',
-        password: 'password123',
         name: 'Grace Adeyemi',
         bio: 'Following Jesus one day at a time. Lagos 🇳🇬',
-        avatarColor: '#7c5cff',
+        avatar: 'pray',
         createdAt: now - 1000 * 60 * 60 * 24 * 10,
         verifiedHost: false,
       },
       'seed-user-2': {
         uid: 'seed-user-2',
-        email: 'pastor.daniel@example.com',
-        password: 'password123',
         name: 'Pastor Daniel Okafor',
         bio: 'Teaching the Word, one session at a time. Lead Pastor, Rivers of Life.',
-        avatarColor: '#3fb27f',
+        avatar: 'guitar',
         createdAt: now - 1000 * 60 * 60 * 24 * 30,
         verifiedHost: true,
       },
@@ -72,6 +117,7 @@ function seedDb() {
         id: 'post-1',
         uid: 'seed-user-1',
         authorName: 'Grace Adeyemi',
+        kind: 'thanks',
         text: "Woke up grateful today. God's mercies really are new every morning.",
         verse: 'Lamentations 3:22-23',
         imageUrl: '',
@@ -79,19 +125,7 @@ function seedDb() {
         reactions: { praying: 2, onFire: 5, blessed: 8, amen: 3 },
         reactedBy: {},
       },
-    ],
-    prayers: [
-      {
-        id: 'prayer-1',
-        uid: 'seed-user-1',
-        authorName: 'Grace Adeyemi',
-        anonymous: false,
-        text: 'Please pray for my job interview this Friday — asking God for favor.',
-        createdAt: now - 1000 * 60 * 60 * 20,
-        prayingCount: 4,
-        prayedBy: {},
-        answered: false,
-      },
+      ...samplePosts(now),
     ],
     testimonies: [
       {
@@ -132,7 +166,7 @@ function seedDb() {
         scheduledFor: now - 1000 * 60 * 60 * 72,
         startedAt: now - 1000 * 60 * 60 * 72,
         endedAt: now - 1000 * 60 * 60 * 71,
-        replayUrl: 'https://www.youtube.com/embed/2vGOm6_8vjw',
+        replayUrl: '',
         chat: [
           {
             id: 'chatmsg-1',
@@ -161,7 +195,6 @@ function uid() {
 // ---- fake pub/sub so pages can "subscribe" like Firestore onSnapshot ----
 const listeners = {
   posts: new Set(),
-  prayers: new Set(),
   auth: new Set(),
   testimonies: new Set(),
   conversations: new Set(),
@@ -188,30 +221,15 @@ function setSession(uidValue) {
 
 export const mockBackend = {
   // ---------- AUTH ----------
-  async signUp(email, password, name) {
+  // Stands in for Google sign-in until Firebase is connected. Nothing leaves this device.
+  async signInPreview(name) {
     const db = loadDb()
-    const exists = Object.values(db.users).find((u) => u.email === email)
-    if (exists) throw new Error('An account with that email already exists.')
-    const id = uid()
-    db.users[id] = {
-      uid: id,
-      email,
-      password,
-      name,
-      bio: '',
-      avatarColor: randomColor(),
-      createdAt: Date.now(),
-    }
-    saveDb(db)
-    setSession(id)
-    return db.users[id]
-  },
-
-  async signIn(email, password) {
-    const db = loadDb()
-    const user = Object.values(db.users).find((u) => u.email === email)
-    if (!user || user.password !== password) {
-      throw new Error('Invalid email or password.')
+    let user = Object.values(db.users).find((u) => u.preview && u.name === name)
+    if (!user) {
+      const id = uid()
+      user = { uid: id, preview: true, name, bio: '', avatar: '', photo: '', church: '', createdAt: Date.now() }
+      db.users[id] = user
+      saveDb(db)
     }
     setSession(user.uid)
     return user
@@ -250,14 +268,10 @@ export const mockBackend = {
     // Keep author names on existing posts/prayers roughly in sync
     if (data.name) {
       db.posts.forEach((p) => {
-        if (p.uid === userUid) p.authorName = data.name
-      })
-      db.prayers.forEach((p) => {
-        if (p.uid === userUid) p.authorName = data.name
+        if (p.uid === userUid && !p.anonymous) p.authorName = data.name
       })
       saveDb(db)
       notify('posts')
-      notify('prayers')
     }
     return db.users[userUid]
   },
@@ -275,12 +289,15 @@ export const mockBackend = {
     return () => listeners.posts.delete(handler)
   },
 
-  async createPost({ uid: userUid, authorName, text, verse, imageUrl }) {
+  async createPost({ uid: userUid, authorName, kind, anonymous, text, verse, imageUrl }) {
     const db = loadDb()
     const post = {
       id: uid(),
       uid: userUid,
-      authorName,
+      authorName: anonymous ? 'Anonymous' : authorName,
+      kind: kind || 'word',
+      anonymous: !!anonymous,
+      answered: false,
       text,
       verse: verse || '',
       imageUrl: imageUrl || '',
@@ -313,53 +330,26 @@ export const mockBackend = {
     notify('posts')
   },
 
-  // ---------- PRAYER WALL ----------
-  subscribePrayers(cb) {
-    const handler = () =>
-      cb(loadDb().prayers.slice().sort((a, b) => b.createdAt - a.createdAt))
-    listeners.prayers.add(handler)
-    handler()
-    return () => listeners.prayers.delete(handler)
+  async markAnswered(postId) {
+    const db = loadDb()
+    const post = db.posts.find((p) => p.id === postId)
+    if (!post) return
+    post.answered = true
+    saveDb(db)
+    notify('posts')
   },
 
-  async createPrayer({ uid: userUid, authorName, text, anonymous }) {
+  async deletePost(postId) {
     const db = loadDb()
-    const prayer = {
-      id: uid(),
-      uid: userUid,
-      authorName,
-      anonymous: !!anonymous,
-      text,
-      createdAt: Date.now(),
-      prayingCount: 0,
-      prayedBy: {},
-      answered: false,
-    }
-    db.prayers.push(prayer)
+    db.posts = db.posts.filter((p) => p.id !== postId)
     saveDb(db)
-    notify('prayers')
-    return prayer
+    notify('posts')
   },
 
-  async prayForRequest(prayerId, userUid) {
+  async reportPost(postId, userUid) {
     const db = loadDb()
-    const prayer = db.prayers.find((p) => p.id === prayerId)
-    if (!prayer) return
-    prayer.prayedBy = prayer.prayedBy || {}
-    if (prayer.prayedBy[userUid]) return // already prayed
-    prayer.prayedBy[userUid] = true
-    prayer.prayingCount = (prayer.prayingCount || 0) + 1
+    db.reports = [...(db.reports || []), { postId, by: userUid, createdAt: Date.now() }]
     saveDb(db)
-    notify('prayers')
-  },
-
-  async markAnswered(prayerId) {
-    const db = loadDb()
-    const prayer = db.prayers.find((p) => p.id === prayerId)
-    if (!prayer) return
-    prayer.answered = true
-    saveDb(db)
-    notify('prayers')
   },
 
   // ---------- DEVOTIONAL STREAK ----------
@@ -367,19 +357,13 @@ export const mockBackend = {
     const db = loadDb()
     db.devotionalOpens = db.devotionalOpens || {}
     const dates = db.devotionalOpens[userUid] || []
-    const today = new Date().toISOString().slice(0, 10)
+    const today = localDay()
     if (!dates.includes(today)) {
       dates.push(today)
       db.devotionalOpens[userUid] = dates
       saveDb(db)
     }
-    return computeStreak(dates)
-  },
-
-  getDevotionalStreak(userUid) {
-    const db = loadDb()
-    const dates = (db.devotionalOpens && db.devotionalOpens[userUid]) || []
-    return computeStreak(dates)
+    return { streak: computeStreak(dates), dates }
   },
 
   // ---------- PEOPLE DIRECTORY (for starting DMs) ----------
@@ -388,7 +372,8 @@ export const mockBackend = {
     return Object.values(db.users).map((u) => ({
       uid: u.uid,
       name: u.name,
-      avatarColor: u.avatarColor,
+      avatar: u.avatar || '',
+      photo: u.photo || '',
       verifiedHost: !!u.verifiedHost,
     }))
   },
@@ -558,6 +543,16 @@ export const mockBackend = {
     return session
   },
 
+  async startSession(sessionId) {
+    const db = loadDb()
+    const session = db.liveSessions.find((s) => s.id === sessionId)
+    if (!session) return
+    session.status = 'live'
+    session.startedAt = Date.now()
+    saveDb(db)
+    notify('liveSessions')
+  },
+
   async endSession(sessionId) {
     const db = loadDb()
     const session = db.liveSessions.find((s) => s.id === sessionId)
@@ -579,6 +574,11 @@ export const mockBackend = {
   },
 }
 
+// The day where the person is, not the day in London.
+function localDay() {
+  return new Date().toLocaleDateString('en-CA')
+}
+
 function computeStreak(dateStrings) {
   if (!dateStrings.length) return 0
   const sorted = [...new Set(dateStrings)].sort()
@@ -592,13 +592,9 @@ function computeStreak(dateStrings) {
   }
   // verify the streak actually reaches "today" or "yesterday"
   const last = new Date(sorted[sorted.length - 1])
-  const today = new Date(new Date().toISOString().slice(0, 10))
+  const today = new Date(localDay())
   const gap = Math.round((today - last) / (1000 * 60 * 60 * 24))
   if (gap > 1) return 0
   return streak
 }
 
-function randomColor() {
-  const colors = ['#7c5cff', '#ff8a5c', '#3fb27f', '#ff5c8a', '#5c9dff', '#e0b12e']
-  return colors[Math.floor(Math.random() * colors.length)]
-}

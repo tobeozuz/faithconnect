@@ -1,24 +1,21 @@
 // Real backend implementation, used once Firebase env vars are configured.
 // Same method shapes as mockBackend.js so dataService.js can swap freely.
 
-import {
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  signOut,
-  updateProfile as updateAuthProfile,
-} from 'firebase/auth'
+import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth'
 import {
   addDoc,
   arrayUnion,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
   increment,
+  limit,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -28,23 +25,15 @@ import { auth, db } from './firebase'
 
 export const firestoreBackend = {
   // ---------- AUTH ----------
-  async signUp(email, password, name) {
-    const cred = await createUserWithEmailAndPassword(auth, email, password)
-    await updateAuthProfile(cred.user, { displayName: name })
-    await setDoc(doc(db, 'users', cred.user.uid), {
-      uid: cred.user.uid,
-      email,
-      name,
-      bio: '',
-      avatarColor: '#7c5cff',
-      createdAt: serverTimestamp(),
-    })
-    return { uid: cred.user.uid, email, name }
-  },
-
-  async signIn(email, password) {
-    const cred = await signInWithEmailAndPassword(auth, email, password)
-    return cred.user
+  // Creates the account the first time. The email stays in Firebase Auth and is
+  // never copied into the public profile.
+  async signInWithGoogle() {
+    const { user } = await signInWithPopup(auth, new GoogleAuthProvider())
+    const ref = doc(db, 'users', user.uid)
+    if (!(await getDoc(ref)).exists()) {
+      await setDoc(ref, { uid: user.uid, name: user.displayName || 'Friend', photo: user.photoURL || '', avatar: '', bio: '', church: '', createdAt: serverTimestamp() })
+    }
+    return (await getDoc(ref)).data()
   },
 
   async signOutUser() {
@@ -55,7 +44,7 @@ export const firestoreBackend = {
     return onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) return cb(null)
       const snap = await getDoc(doc(db, 'users', fbUser.uid))
-      cb(snap.exists() ? snap.data() : { uid: fbUser.uid, email: fbUser.email, name: fbUser.displayName })
+      cb(snap.exists() ? snap.data() : { uid: fbUser.uid, name: fbUser.displayName || 'Friend', photo: fbUser.photoURL || '' })
     })
   },
 
@@ -77,16 +66,19 @@ export const firestoreBackend = {
 
   // ---------- FEED ----------
   subscribePosts(cb) {
-    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'))
+    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(100))
     return onSnapshot(q, (snap) => {
       cb(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
     })
   },
 
-  async createPost({ uid, authorName, text, verse, imageUrl }) {
+  async createPost({ uid, authorName, kind, anonymous, text, verse, imageUrl }) {
     await addDoc(collection(db, 'posts'), {
       uid,
-      authorName,
+      authorName: anonymous ? 'Anonymous' : authorName,
+      kind: kind || 'word',
+      anonymous: !!anonymous,
+      answered: false,
       text,
       verse: verse || '',
       imageUrl: imageUrl || '',
@@ -96,50 +88,41 @@ export const firestoreBackend = {
     })
   },
 
+  // One reaction per person: tapping again removes it, tapping another swaps it.
   async reactToPost(postId, reactionType, uid) {
     const ref = doc(db, 'posts', postId)
-    await updateDoc(ref, {
-      [`reactions.${reactionType}`]: increment(1),
-      [`reactedBy.${uid}`]: reactionType,
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref)
+      if (!snap.exists()) return
+      const { reactions = {}, reactedBy = {} } = snap.data()
+      const prev = reactedBy[uid]
+      const counts = { ...reactions }
+      const people = { ...reactedBy }
+      if (prev) counts[prev] = Math.max(0, (counts[prev] || 0) - 1)
+      if (prev === reactionType) delete people[uid]
+      else {
+        counts[reactionType] = (counts[reactionType] || 0) + 1
+        people[uid] = reactionType
+      }
+      tx.update(ref, { reactions: counts, reactedBy: people })
     })
   },
 
-  // ---------- PRAYER WALL ----------
-  subscribePrayers(cb) {
-    const q = query(collection(db, 'prayers'), orderBy('createdAt', 'desc'))
-    return onSnapshot(q, (snap) => {
-      cb(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
-    })
+  async markAnswered(postId) {
+    await updateDoc(doc(db, 'posts', postId), { answered: true })
   },
 
-  async createPrayer({ uid, authorName, text, anonymous }) {
-    await addDoc(collection(db, 'prayers'), {
-      uid,
-      authorName,
-      anonymous: !!anonymous,
-      text,
-      createdAt: serverTimestamp(),
-      prayingCount: 0,
-      prayedBy: {},
-      answered: false,
-    })
+  async deletePost(postId) {
+    await deleteDoc(doc(db, 'posts', postId))
   },
 
-  async prayForRequest(prayerId, uid) {
-    const ref = doc(db, 'prayers', prayerId)
-    await updateDoc(ref, {
-      prayingCount: increment(1),
-      [`prayedBy.${uid}`]: true,
-    })
-  },
-
-  async markAnswered(prayerId) {
-    await updateDoc(doc(db, 'prayers', prayerId), { answered: true })
+  async reportPost(postId, uid) {
+    await addDoc(collection(db, 'reports'), { postId, by: uid, createdAt: serverTimestamp() })
   },
 
   // ---------- DEVOTIONAL STREAK ----------
   async recordDevotionalOpen(uid) {
-    const today = new Date().toISOString().slice(0, 10)
+    const today = localDay()
     const ref = doc(db, 'devotionalOpens', uid)
     const snap = await getDoc(ref)
     const dates = snap.exists() ? snap.data().dates || [] : []
@@ -147,13 +130,7 @@ export const firestoreBackend = {
       await setDoc(ref, { dates: arrayUnion(today) }, { merge: true })
       dates.push(today)
     }
-    return computeStreak(dates)
-  },
-
-  async getDevotionalStreak(uid) {
-    const snap = await getDoc(doc(db, 'devotionalOpens', uid))
-    const dates = snap.exists() ? snap.data().dates || [] : []
-    return computeStreak(dates)
+    return { streak: computeStreak(dates), dates }
   },
 
   // ---------- PEOPLE DIRECTORY ----------
@@ -161,7 +138,7 @@ export const firestoreBackend = {
     const snap = await getDocs(collection(db, 'users'))
     return snap.docs.map((d) => {
       const u = d.data()
-      return { uid: u.uid, name: u.name, avatarColor: u.avatarColor, verifiedHost: !!u.verifiedHost }
+      return { uid: u.uid, name: u.name, avatar: u.avatar || '', photo: u.photo || '', verifiedHost: !!u.verifiedHost }
     })
   },
 
@@ -282,6 +259,10 @@ export const firestoreBackend = {
     return { id: ref.id }
   },
 
+  async startSession(sessionId) {
+    await updateDoc(doc(db, 'liveSessions', sessionId), { status: 'live', startedAt: serverTimestamp() })
+  },
+
   async endSession(sessionId) {
     await updateDoc(doc(db, 'liveSessions', sessionId), {
       status: 'ended',
@@ -296,6 +277,10 @@ export const firestoreBackend = {
   },
 }
 
+function localDay() {
+  return new Date().toLocaleDateString('en-CA')
+}
+
 function computeStreak(dateStrings) {
   if (!dateStrings.length) return 0
   const sorted = [...new Set(dateStrings)].sort()
@@ -308,7 +293,7 @@ function computeStreak(dateStrings) {
     else break
   }
   const last = new Date(sorted[sorted.length - 1])
-  const today = new Date(new Date().toISOString().slice(0, 10))
+  const today = new Date(localDay())
   const gap = Math.round((today - last) / (1000 * 60 * 60 * 24))
   if (gap > 1) return 0
   return streak
