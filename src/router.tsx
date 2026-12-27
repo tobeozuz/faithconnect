@@ -5,7 +5,7 @@ declare const __HASH_ROUTES__: boolean
 const hash = __HASH_ROUTES__
 
 export type AppRoute = 'home' | 'churches' | 'chats' | 'movies' | 'settings' | 'live' | 'give' | 'testimonies' | 'verse' | 'streak'
-export type SiteRoute = 'about' | 'curious' | 'rise' | 'join'
+export type SiteRoute = 'about' | 'curious' | 'rise' | 'join' | 'privacy' | 'terms' | 'parent'
 export type Route = AppRoute | SiteRoute
 const titles: Record<Route, string> = {
   home: 'Faith Connect: the social app for young Christians',
@@ -22,6 +22,9 @@ const titles: Record<Route, string> = {
   curious: 'Just curious? | Faith Connect',
   rise: 'Rise: original music and film | Faith Connect',
   join: 'Get involved | Faith Connect',
+  privacy: 'Privacy Policy | Faith Connect',
+  terms: 'Terms of Use | Faith Connect',
+  parent: 'For parents and guardians | Faith Connect',
 }
 /** Addresses from the first version of the app, so old links keep working. */
 const moved: Record<string, Route> = { app: 'home', login: 'home', signup: 'home', inside: 'about', 'prayer-wall': 'home', 'app-prayer': 'home', devotional: 'verse', 'app-today': 'verse', 'app-testimonies': 'testimonies', messages: 'chats', 'app-messages': 'chats', media: 'movies', 'app-media': 'movies', 'app-live': 'live', giving: 'give', profile: 'settings', 'app-profile': 'settings' }

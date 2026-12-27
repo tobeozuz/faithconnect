@@ -1,9 +1,12 @@
 # Faith Connect
 
-The app opens at `/`: a grid (Live, Give, Testimonies, Verse of the day, My daily
-streak), the feed, and a bottom bar with Home, Churches, Chats, Movies, Settings.
-Anyone can look around. Posting, reacting, chatting, watching and joining live
-ask people to sign in with Google first.
+Every visit opens with the verse of the day. Closing it leads to the sign-in page,
+and only signed-in members see the app. The youngest age is 13. Ages 13 to 17 wait
+until a parent or guardian approves from their own Google account (`/parent`), and
+have no private chats until 18. `firestore.rules` enforces all of this. Home is a grid (Live, Give,
+Testimonies, Verse of the day, My daily streak) with the feed underneath, and a
+bottom bar with Home, Churches, Chats, Movies and Settings. About, Just curious?,
+Rise, Get involved, Privacy and Terms are open to everyone.
 
 React, TypeScript, Tailwind CSS, Vite.
 
@@ -11,17 +14,16 @@ React, TypeScript, Tailwind CSS, Vite.
     npm run dev      # work on it locally
     npm run build    # production site in dist/
 
-## Turn it on for real people
-Until step 1 is done, sign-in only asks for a name and everything stays on one device.
+## Firebase
+The live site uses the Firebase project `faith-connect-5eae0` (free Spark plan,
+database in Johannesburg). Its public details are in `src/firebaseConfig.ts`.
+`firestore.rules` is the source of the access rules: after changing it, paste it into
+Firestore > Rules and publish. If the site gets a new address, add it under
+Authentication > Settings > Authorized domains, or sign-in will not work there.
 
-1. **Google sign-in and shared data.** In the Firebase console create a project,
-   add a Web app, turn on Authentication > Google, and create a Firestore database.
-   Under Authentication > Settings > Authorized domains add your site's address.
-   Put the six `VITE_FIREBASE_*` values from `.env.example` in Vercel, Settings,
-   Environment Variables. Paste `firestore.rules` into Firestore > Rules, publish.
-2. **Live now and fresh services.** Create a YouTube Data API v3 key and add it to
-   Vercel as `YOUTUBE_API_KEY`. The server function `api/churches.js` uses it.
-3. Redeploy.
+## Live now and fresh services
+Create a YouTube Data API v3 key and add it to Vercel as `YOUTUBE_API_KEY`, then
+redeploy. The server function `api/churches.js` uses it.
 
 To make someone a verified host, add `verifiedHost: true` to their record in
 `users`. Reported posts arrive in the `reports` collection.
@@ -30,11 +32,12 @@ To make someone a verified host, add `verifiedHost: true` to their record in
 - `src/lib/churches.ts`: the churches. Logos are in `src/assets/logos`; pastor pictures go in `src/assets/pastors`.
 - `src/lib/media.ts`: films and songs.
 - `src/lib/theme.ts` and `src/index.css`: colour themes.
-- `src/config.ts`: giving links, contact email, social links, form address.
+- `src/pages/Legal.tsx`: privacy policy and terms. Drafts: get them checked, and
+  update them before the app starts using information in a new way.
+- `src/config.ts`: who runs Faith Connect, giving links, contact email, social links, form address.
 - `src/app`: the app. `src/pages`: About, Just curious, Rise, Get involved.
 
-Known limits: photos are shrunk and stored in the record itself. An anonymous
-prayer hides the name, but its record still holds the author's account id.
+Known limits: photos are shrunk and stored in the record itself.
 
 ## Deploy
 Replace the files in the `faithconnect` repository with these and Vercel rebuilds.

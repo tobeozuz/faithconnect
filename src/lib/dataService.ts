@@ -1,10 +1,9 @@
-// The one place the app reads and writes data. It uses Firebase when the
-// VITE_FIREBASE_* values are set, and storage on this device when they are not.
+// The one place the app reads and writes data. The live site uses Firebase; the
+// single-page preview keeps everything on the device.
 import { mockBackend } from './mockBackend.js'
 
 declare const __HASH_ROUTES__: boolean
-const env = import.meta.env
-export const isShared = !__HASH_ROUTES__ && Boolean(env.VITE_FIREBASE_API_KEY && env.VITE_FIREBASE_PROJECT_ID && env.VITE_FIREBASE_APP_ID)
+export const isShared = !__HASH_ROUTES__
 
 type Backend = Record<string, (...args: any[]) => any>
 let backend: Promise<Backend> | undefined

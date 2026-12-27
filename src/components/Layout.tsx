@@ -5,7 +5,7 @@ import { config } from '../config'
 import { Mark, Missing, OpenApp } from './ui'
 
 const nav: [Route, string][] = [['about', 'About'], ['curious', 'Just curious?'], ['rise', 'Rise'], ['give', 'Give'], ['join', 'Get involved']]
-const grounds: Partial<Record<Route, string>> = { about: 'bg-sky', curious: 'bg-blush', rise: 'bg-tomato', join: 'bg-sun' }
+const grounds: Partial<Record<Route, string>> = { about: 'bg-sky', curious: 'bg-blush', rise: 'bg-tomato', join: 'bg-sun', privacy: 'bg-sky', terms: 'bg-sky', parent: 'bg-sun' }
 
 export function Header({ route }: { route: Route }) {
   const [open, setOpen] = useState(false)
@@ -43,7 +43,7 @@ export function Footer() {
           <div className="flex items-center gap-2.5 font-display text-3xl font-extrabold text-white"><Mark className="size-12" />Faith Connect</div>
           <p className="mt-4 max-w-sm">The social app for young Christians. Built as a ministry, free for everyone.</p>
         </div>
-        <nav aria-label="Footer" className="grid content-start">{nav.map(([r, t]) => <Link key={r} to={r} className="flex min-h-11 items-center font-semibold hover:text-white hover:underline">{t}</Link>)}</nav>
+        <nav aria-label="Footer" className="grid content-start">{nav.map(([r, t]) => <Link key={r} to={r} className="flex min-h-11 items-center font-semibold hover:text-white hover:underline">{t}</Link>)}<Link to="privacy" className="flex min-h-11 items-center font-semibold hover:text-white hover:underline">Privacy Policy</Link><Link to="terms" className="flex min-h-11 items-center font-semibold hover:text-white hover:underline">Terms of Use</Link></nav>
         <div className="grid content-start gap-3">
           <b className="pt-2 text-white">Find us</b>
           {social.length ? social.map(s => <a key={s.name} className="underline" href={s.url} target="_blank" rel="noopener">{s.name}</a>) : <span><Missing>Instagram and WhatsApp to be added</Missing></span>}

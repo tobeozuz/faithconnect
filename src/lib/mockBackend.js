@@ -1,3 +1,4 @@
+import { firstName, isAdult, newCode } from './age.js'
 // In-memory + localStorage-backed mock backend.
 //
 // Used automatically whenever Firebase env vars aren't set (see firebase.js),
@@ -219,20 +220,79 @@ function setSession(uidValue) {
   notify('auth')
 }
 
+function account(db, id) {
+  const user = db.users[id]
+  if (!user) return null
+  const teen = !!db.ages?.[id] && !isAdult(db.ages[id])
+  if (teen && !db.guardians?.[id]) return { uid: id, name: firstName(user.name), waiting: Object.keys(db.requests).find((c) => db.requests[c] === id) }
+  return { ...user, teen }
+}
+
 export const mockBackend = {
   // ---------- AUTH ----------
-  // Stands in for Google sign-in until Firebase is connected. Nothing leaves this device.
-  async signInPreview(name) {
+  // Stands in for Google in the preview. Nothing leaves this device.
+  async signInPreview(name, joining) {
     const db = loadDb()
     let user = Object.values(db.users).find((u) => u.preview && u.name === name)
     if (!user) {
       const id = uid()
-      user = { uid: id, preview: true, name, bio: '', avatar: '', photo: '', church: '', createdAt: Date.now() }
+      const adult = !joining || isAdult(joining.adultOn)
+      user = { uid: id, preview: true, name, bio: '', avatar: '', photo: '', church: '', dm: adult, createdAt: Date.now() }
       db.users[id] = user
+      if (!adult) {
+        db.ages = { ...db.ages, [id]: joining.adultOn }
+        db.requests = { ...db.requests, [newCode()]: id }
+      }
       saveDb(db)
     }
     setSession(user.uid)
-    return user
+    return account(db, user.uid)
+  },
+
+  async currentAccount() {
+    return account(loadDb(), getSession())
+  },
+
+  watchApproval(userUid, cb) {
+    cb(!!loadDb().guardians?.[userUid])
+    return () => {}
+  },
+
+  async parentSignIn() {},
+
+  async parentLook(code) {
+    const db = loadDb()
+    const id = db.requests?.[code]
+    if (!id || !db.users[id]) return { state: 'gone' }
+    return { state: db.guardians?.[id] ? 'approved' : 'open', name: firstName(db.users[id].name), uid: id }
+  },
+
+  async parentApprove(code) {
+    const db = loadDb()
+    db.guardians = { ...db.guardians, [db.requests[code]]: true }
+    saveDb(db)
+  },
+
+  async parentWithdraw(code) {
+    const db = loadDb()
+    delete db.guardians[db.requests[code]]
+    saveDb(db)
+  },
+
+  async deleteAccount(userUid) {
+    const db = loadDb()
+    const owners = db.postOwners || {}
+    db.posts = db.posts.filter((p) => p.uid !== userUid && owners[p.id] !== userUid)
+    db.testimonies = db.testimonies.filter((t) => t.uid !== userUid)
+    db.liveSessions = db.liveSessions.filter((x) => x.hostUid !== userUid)
+    db.postOwners = Object.fromEntries(Object.entries(owners).filter(([, u]) => u !== userUid))
+    delete db.users[userUid]
+    if (db.ages) delete db.ages[userUid]
+    if (db.guardians) delete db.guardians[userUid]
+    db.requests = Object.fromEntries(Object.entries(db.requests || {}).filter(([, u]) => u !== userUid))
+    if (db.devotionalOpens) delete db.devotionalOpens[userUid]
+    saveDb(db)
+    setSession(null)
   },
 
   async signOutUser() {
@@ -244,7 +304,7 @@ export const mockBackend = {
       const session = getSession()
       if (!session) return cb(null)
       const db = loadDb()
-      cb(db.users[session] || null)
+      cb(account(db, session))
     }
     listeners.auth.add(handler)
     handler()
@@ -293,7 +353,7 @@ export const mockBackend = {
     const db = loadDb()
     const post = {
       id: uid(),
-      uid: userUid,
+      uid: anonymous ? '' : userUid,
       authorName: anonymous ? 'Anonymous' : authorName,
       kind: kind || 'word',
       anonymous: !!anonymous,
@@ -306,9 +366,15 @@ export const mockBackend = {
       reactedBy: {},
     }
     db.posts.push(post)
+    if (anonymous) db.postOwners = { ...db.postOwners, [post.id]: userUid }
     saveDb(db)
     notify('posts')
     return post
+  },
+
+  // Which anonymous prayers this person wrote. Nobody else can ask.
+  async myAnonymousPosts(userUid) {
+    return Object.entries(loadDb().postOwners || {}).filter(([, u]) => u === userUid).map(([id]) => id)
   },
 
   async reactToPost(postId, reactionType, userUid) {
@@ -375,6 +441,7 @@ export const mockBackend = {
       avatar: u.avatar || '',
       photo: u.photo || '',
       verifiedHost: !!u.verifiedHost,
+      dm: u.dm !== false,
     }))
   },
 

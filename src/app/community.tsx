@@ -86,11 +86,11 @@ function Tiles() {
 const hiddenKey = 'faithconnect_hidden_posts'
 const loadHidden = (): string[] => { try { return JSON.parse(localStorage.getItem(hiddenKey) ?? '[]') } catch { return [] } }
 
-function PostCard({ p, openVerse, hide }: { p: Post; openVerse: (v: string) => void; hide: (id: string) => void }) {
+function PostCard({ p, own, openVerse, hide }: { p: Post; own: boolean; openVerse: (v: string) => void; hide: (id: string) => void }) {
   const { user, need } = useAuth()
   const [menu, setMenu] = useState(false)
   const [sure, setSure] = useState<'' | 'delete' | 'answered'>('')
-  const mine = !!user && p.uid === user.uid
+  const mine = own || (!!user && p.uid === user.uid)
   const on = user ? p.reactedBy?.[user.uid] : undefined
   const kind = kinds.find(k => k.id === (p.kind ?? 'word'))!
   const badge = <span className={`${p.answered ? 'bg-deep text-white' : `${kind.tone} text-deep`} flex w-fit items-center gap-1 rounded-full whitespace-nowrap px-3 py-1.5 text-sm font-bold`}>{p.answered && <Check size={15} strokeWidth={3} aria-hidden />}{p.answered ? 'Answered' : kind.name}</span>
@@ -147,7 +147,7 @@ function Composer() {
   return (
     <form onSubmit={submit} className={`${card} grid gap-3`}>
       <div role="group" aria-label="What are you sharing?" className="flex flex-wrap gap-2">{kinds.map(k => <button key={k.id} type="button" aria-pressed={kind === k.id} onClick={() => setKind(k.id)} className={pill(kind === k.id)}>{k.name}</button>)}</div>
-      <textarea ref={box} id="post-text" aria-label="Your post" rows={3} value={text} onChange={e => setText(e.target.value)} placeholder={kinds.find(k => k.id === kind)!.hint} className={field} />
+      <textarea ref={box} id="post-text" maxLength={5000} aria-label="Your post" rows={3} value={text} onChange={e => setText(e.target.value)} placeholder={kinds.find(k => k.id === kind)!.hint} className={field} />
       {photo && <div className="relative w-fit"><img src={photo} alt="Your photo, ready to post" className="max-h-60 max-w-full rounded-2xl" /><button type="button" aria-label="Remove photo" onClick={() => setPhoto('')} className="absolute top-2 right-2 grid size-11 place-items-center rounded-full bg-deep text-white"><X size={18} /></button></div>}
       {kind === 'prayer' && <label className="flex min-h-11 cursor-pointer items-center gap-3 font-bold"><input id="post-anon" type="checkbox" checked={anonymous} onChange={e => setAnon(e.target.checked)} className="size-6 accent-tomato" />Don't show my name</label>}
       <div className="flex flex-wrap items-center gap-2">
@@ -166,6 +166,9 @@ export function Home() {
   const [show, setShow] = useState<Kind | 'all'>('all')
   const [verse, openVerse] = useState('')
   const [hidden, setHidden] = useState(loadHidden)
+  const [own, setOwn] = useState<string[]>([])
+  const uid = user?.uid, count = posts?.length
+  useEffect(() => { if (uid) data.myAnonymousPosts(uid).then(setOwn, () => {}) }, [uid, count])
   const hide = (id: string) => { const next = [...hidden, id]; setHidden(next); try { localStorage.setItem(hiddenKey, JSON.stringify(next)) } catch { /* blocked */ } }
   const list = posts?.filter(p => !hidden.includes(p.id) && (show === 'all' || (p.kind ?? 'word') === show))
   const h = new Date().getHours()
@@ -180,7 +183,7 @@ export function Home() {
           <Composer />
           <div role="group" aria-label="Show" className="no-bar -mx-4 flex gap-2 overflow-x-auto px-4 py-1">{([['all', 'Everything'], ...kinds.map(k => [k.id, k.name])] as [Kind | 'all', string][]).map(([id, n]) => <button key={id} type="button" aria-pressed={show === id} onClick={() => setShow(id)} className={`min-h-11 shrink-0 rounded-full px-5 font-bold ${show === id ? 'bg-pop text-onpop' : 'bg-card hover:bg-sky hover:text-deep'}`}>{n}</button>)}</div>
           {!isShared && <p className="text-[15px] font-semibold text-soft">Preview: Grace and Pastor Daniel are sample people. What you post stays on this device.</p>}
-          {list?.map(p => <PostCard key={p.id} p={p} openVerse={openVerse} hide={hide} />)}
+          {list?.map(p => <PostCard key={p.id} p={p} own={own.includes(p.id)} openVerse={openVerse} hide={hide} />)}
           {list?.length === 0 && <Empty>Nothing here yet. You could be the first.</Empty>}
         </section>
         <Side>
@@ -243,7 +246,7 @@ export function Testimonies() {
     <div className={`${wrap} ${cols}`}>
       <div className="grid gap-5">
         <form onSubmit={submit} className={`${card} grid gap-3`}>
-          <textarea id="testimony-text" aria-label="Your testimony" rows={3} value={text} onChange={e => setText(e.target.value)} placeholder="What has God done? Tell it your way." className={field} />
+          <textarea maxLength={5000} id="testimony-text" aria-label="Your testimony" rows={3} value={text} onChange={e => setText(e.target.value)} placeholder="What has God done? Tell it your way." className={field} />
           <button disabled={busy || !text.trim()} className={`${btn.tomato} min-h-11! justify-self-end py-2! disabled:opacity-45`}>{busy ? 'Sharing' : 'Share my story'}</button>{note}
         </form>
         {list?.map(t => {

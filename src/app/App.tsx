@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { ArrowLeft, Church, Clapperboard, Home as HomeIcon, MessageCircle, Settings as Gear } from 'lucide-react'
-import { data, isShared } from '../lib/dataService'
-import { Link, type AppRoute } from '../router'
+import { data } from '../lib/dataService'
+import { go, Link, type AppRoute } from '../router'
 import { btn, Mark } from '../components/ui'
 import { AuthContext, Avatar, Dialog, field, type User } from './kit'
 import { Home, Streak, Testimonies, Verse } from './community'
@@ -9,6 +9,8 @@ import { Churches } from './churches'
 import { Chats, Live, Movies } from './together'
 import { GivePage } from './give'
 import { Settings } from './settings'
+import { Waiting } from './waiting'
+import { Gate, VerseScreen, type Joining } from './welcome'
 
 const pages: Record<AppRoute, { title: string; Page: () => React.ReactNode; band: string }> = {
   home: { title: '', Page: Home, band: 'bg-sky' },
@@ -24,38 +26,31 @@ const pages: Record<AppRoute, { title: string; Page: () => React.ReactNode; band
 }
 const dock: [AppRoute, string, typeof HomeIcon][] = [['home', 'Home', HomeIcon], ['churches', 'Churches', Church], ['chats', 'Chats', MessageCircle], ['movies', 'Movies', Clapperboard], ['settings', 'Settings', Gear]]
 
-function SignIn({ why, enter, close }: { why: string; enter: (u: User) => void; close: () => void }) {
+/** Stands in for Google until Firebase is connected. */
+function PreviewSignIn({ why, joining, enter, close }: { why: string; joining: Joining; enter: (u: User) => void; close: () => void }) {
   const [name, setName] = useState('')
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const run = async (job: () => Promise<User>) => {
-    setBusy(true); setError('')
-    try { enter(await job()) } catch (e) {
-      const code = (e as { code?: string }).code
-      setError(code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' ? 'The Google window was closed before you finished.' : code === 'auth/popup-blocked' ? 'Your browser blocked the Google window. Allow pop-ups for this site and try again.' : code === 'auth/network-request-failed' ? 'No connection. Check your internet and try again.' : 'Sign-in did not work. Please try again.')
-      setBusy(false)
-    }
-  }
-  const preview = (e: FormEvent) => { e.preventDefault(); if (!name.trim()) { setError('Please add your name.'); return } void run(() => data.signInPreview(name.trim())) }
+  const submit = (e: FormEvent) => { e.preventDefault(); if (name.trim()) void data.signInPreview(name.trim(), joining).then(enter); else setError('Please add your name.') }
   return (
     <Dialog title={why} close={close}>
-      {isShared ? <>
-        <p className="text-lg">Use your Google account to create your Faith Connect account. It's free, and you can keep looking around without one.</p>
-        <button type="button" disabled={busy} onClick={() => run(() => data.signInWithGoogle())} className={`${btn.pop} mt-6 w-full`}>{busy ? 'Waiting for Google' : 'Continue with Google'}</button>
-      </> : <form noValidate onSubmit={preview}>
-        <p className="rounded-2xl bg-sun px-5 py-4 leading-snug font-semibold text-deep">Google sign-in switches on when the app is connected to Firebase. In this preview, just add a name. It stays on this device.</p>
-        <label className="mt-5 block font-bold" htmlFor="who-name">Your name<input id="who-name" autoComplete="name" value={name} onChange={e => { setName(e.target.value); setError('') }} className={`${field} mt-1.5`} /></label>
-        <button disabled={busy} className={`${btn.pop} mt-5 w-full`}>Continue</button>
-      </form>}
+      <form noValidate onSubmit={submit}>
+        <p className="rounded-2xl bg-sun px-5 py-4 leading-snug font-semibold text-deep">The live site uses Google here. In this preview, just add a name. It stays on this device.</p>
+        <label className="mt-5 block font-bold" htmlFor="who-name">Your name<input id="who-name" maxLength={80} autoComplete="name" value={name} onChange={e => { setName(e.target.value); setError('') }} className={`${field} mt-1.5`} /></label>
+        <button className={`${btn.pop} mt-5 w-full`}>Continue</button>
+      </form>
       <p role="alert" className="mt-4 font-bold text-link empty:hidden">{error}</p>
     </Dialog>
   )
 }
 
+// Kept while the page stays open, so the verse greets people once per visit.
+let greeted = false
+
 export function App({ route }: { route: AppRoute }) {
   const [user, setUser] = useState<User | null | undefined>(undefined)
   const [people, setPeople] = useState<Record<string, User>>({})
-  const [ask, setAsk] = useState<{ why: string; run: (u: User) => void } | null>(null)
+  const [verse, setVerse] = useState(!greeted)
+  const [ask, setAsk] = useState<{ why: string; joining: Joining } | null>(null)
 
   useEffect(() => {
     let off: unknown, done = false
@@ -66,16 +61,30 @@ export function App({ route }: { route: AppRoute }) {
     const all = (await data.listUsers()) as User[]
     setPeople(Object.fromEntries(all.map(p => [p.uid, p])))
   }, [])
-  useEffect(() => { refresh().catch(() => {}) }, [user?.uid, refresh])
+  useEffect(() => { refresh().catch(() => {}) }, [user?.uid, user?.waiting, refresh])
+
+  // Lets a teenager in the moment a parent says yes, and out if it is taken back.
+  const watching = user && (user.teen || user.waiting !== undefined) ? user.uid : '', approved = !!user?.teen
+  useEffect(() => {
+    if (!watching) return
+    let off: unknown, done = false
+    data.watchApproval(watching, (yes: boolean) => { if (!done && yes !== approved) data.currentAccount().then(u => { if (!done) setUser(u) }, () => {}) }).then(f => { off = f; if (done && typeof f === 'function') f() }, () => {})
+    return () => { done = true; if (typeof off === 'function') off() }
+  }, [watching, approved])
 
   const auth = useMemo(() => ({
     user: user ?? null, people, refresh,
-    signOut: async () => { await data.signOutUser(); setUser(null) },
-    need: (why: string, run: (u: User) => void) => { if (user) run(user); else setAsk({ why, run }) },
+    signOut: async () => { await data.signOutUser(); setUser(null); go('home') },
+    need: (_why: string, run: (u: User) => void) => { if (user) run(user) },
   }), [user, people, refresh])
-  const enter = (u: User) => { const next = ask?.run; setUser(u); setAsk(null); next?.(u) }
+  const enter = (u: User) => { setUser(u); setAsk(null); void refresh().catch(() => {}); scrollTo(0, 0) }
 
+  const closeVerse = useCallback(() => { greeted = true; setVerse(false); scrollTo(0, 0) }, [])
+
+  if (verse) return <VerseScreen close={closeVerse} />
   if (user === undefined) return <div className="grid min-h-screen place-items-center bg-sky text-deep"><p role="status" className="flex items-center gap-3 text-xl font-bold"><Mark />Opening Faith Connect</p></div>
+  if (!user) return <><Gate ask={(why, joining) => setAsk({ why, joining })} enter={enter} />{ask && <PreviewSignIn {...ask} enter={enter} close={() => setAsk(null)} />}</>
+  if (user.waiting !== undefined) return <AuthContext.Provider value={auth}><Waiting user={user} /></AuthContext.Provider>
   const { title, Page, band } = pages[route]
   const inDock = dock.some(d => d[0] === route)
   return (
@@ -85,8 +94,7 @@ export function App({ route }: { route: AppRoute }) {
           <div className="mx-auto max-w-[1120px] px-[clamp(16px,3vw,40px)]">
             <div className="flex h-19 items-center justify-between gap-3">
               <Link to="home" className="flex min-h-11 items-center gap-2.5 font-display text-[22px] font-extrabold tracking-tight whitespace-nowrap no-underline"><Mark onRed={band === 'bg-tomato'} className="size-9" />Faith Connect</Link>
-              {user ? <Link to="settings" aria-label="Your profile" className="rounded-full ring-3 ring-white"><Avatar uid={user.uid} name={user.name} size="size-11" /></Link>
-                : <button type="button" onClick={() => setAsk({ why: 'Join Faith Connect', run: () => {} })} className="min-h-11 rounded-full bg-deep px-5 font-bold text-white">Sign in</button>}
+              <Link to="settings" aria-label="Your profile" className="rounded-full ring-3 ring-white"><Avatar uid={user.uid} name={user.name} size="size-11" /></Link>
             </div>
             {title && <div className="pt-3 pb-9">{!inDock && <Link to="home" className="mb-2 flex min-h-11 w-fit items-center gap-2 font-bold no-underline"><ArrowLeft size={20} aria-hidden />Home</Link>}<h1 className="text-[clamp(38px,5.4vw,64px)]!">{title}</h1></div>}
           </div>
@@ -98,7 +106,6 @@ export function App({ route }: { route: AppRoute }) {
           {dock.map(([to, name, Icon]) => { const on = to === route || (to === 'home' && !inDock); return <Link key={to} to={to} aria-current={to === route ? 'page' : undefined} className={`flex min-h-15 flex-col items-center justify-center gap-0.5 rounded-[20px] text-[13px] font-bold no-underline ${on ? 'bg-sun text-deep' : 'hover:bg-white/12'}`}><Icon size={24} aria-hidden />{name}</Link> })}
         </div>
       </nav>
-      {ask && <SignIn why={ask.why} enter={enter} close={() => setAsk(null)} />}
     </AuthContext.Provider>
   )
 }

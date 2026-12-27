@@ -8,7 +8,7 @@ import { btn, CopyButton } from '../components/ui'
 
 declare const __HASH_ROUTES__: boolean
 
-export type User = { uid: string; name: string; bio?: string; avatar?: string; photo?: string; church?: string; verifiedHost?: boolean }
+export type User = { uid: string; name: string; bio?: string; avatar?: string; photo?: string; church?: string; verifiedHost?: boolean; dm?: boolean; /** Under 18, with a parent's yes. */ teen?: boolean; /** Under 18 and not approved yet: the code in the parent's link. */ waiting?: string }
 type Auth = {
   /** Null while someone is just looking around. */
   user: User | null

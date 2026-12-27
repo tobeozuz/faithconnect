@@ -1,7 +1,7 @@
 // Real backend implementation, used once Firebase env vars are configured.
 // Same method shapes as mockBackend.js so dataService.js can swap freely.
 
-import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth'
+import { deleteUser, GoogleAuthProvider, onAuthStateChanged, reauthenticateWithPopup, signInWithPopup, signOut } from 'firebase/auth'
 import {
   addDoc,
   arrayUnion,
@@ -10,7 +10,6 @@ import {
   doc,
   getDoc,
   getDocs,
-  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -18,22 +17,123 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore'
 import { auth, db } from './firebase'
+import { firstName, isAdult, newCode } from './age.js'
+
+let signingIn = false
+
+const google = () => {
+  const p = new GoogleAuthProvider()
+  p.setCustomParameters({ prompt: 'select_account' })
+  return p
+}
+
+// Who is signed in: null without an account, { waiting } for a teenager whose
+// parent has not said yes, otherwise their profile, made on the first visit.
+async function account(fb) {
+  const a = await getDoc(doc(db, 'ages', fb.uid))
+  if (!a.exists()) return null
+  const adult = isAdult(a.data().adultOn.toMillis())
+  if (!adult && !(await getDoc(doc(db, 'guardians', fb.uid))).exists()) {
+    const mine = (await getDocs(query(collection(db, 'requests'), where('uid', '==', fb.uid)))).docs[0]
+    return { uid: fb.uid, name: mine?.data().name || firstName(fb.displayName), waiting: mine?.id || '' }
+  }
+  const ref = doc(db, 'users', fb.uid)
+  let me = await getDoc(ref)
+  if (!me.exists()) {
+    // Teenagers start with a first name and no photo. They can add more themselves.
+    await setDoc(ref, { uid: fb.uid, name: adult ? (fb.displayName || 'Friend').slice(0, 80) : firstName(fb.displayName), photo: adult ? fb.photoURL || '' : '', avatar: '', bio: '', church: '', dm: adult, createdAt: serverTimestamp() })
+    me = await getDoc(ref)
+  }
+  return { ...me.data(), teen: !adult }
+}
 
 export const firestoreBackend = {
   // ---------- AUTH ----------
-  // Creates the account the first time. The email stays in Firebase Auth and is
-  // never copied into the public profile.
-  async signInWithGoogle() {
-    const { user } = await signInWithPopup(auth, new GoogleAuthProvider())
-    const ref = doc(db, 'users', user.uid)
-    if (!(await getDoc(ref)).exists()) {
-      await setDoc(ref, { uid: user.uid, name: user.displayName || 'Friend', photo: user.photoURL || '', avatar: '', bio: '', church: '', createdAt: serverTimestamp() })
+  // joining is { adultOn } from the sign-up form, or null for a plain sign-in.
+  // The email stays in Firebase Auth and is never in the profile.
+  async signInWithGoogle(joining) {
+    signingIn = true
+    try {
+      const { user } = await signInWithPopup(auth, google())
+      if (!(await getDoc(doc(db, 'ages', user.uid))).exists()) {
+        if (!joining) {
+          await signOut(auth)
+          throw Object.assign(new Error('No account yet'), { code: 'app/no-account' })
+        }
+        const batch = writeBatch(db)
+        batch.set(doc(db, 'ages', user.uid), { uid: user.uid, adultOn: Timestamp.fromMillis(joining.adultOn), agreedAt: serverTimestamp() })
+        if (!isAdult(joining.adultOn)) batch.set(doc(db, 'requests', newCode()), { uid: user.uid, name: firstName(user.displayName) })
+        await batch.commit()
+      }
+      return await account(user)
+    } finally {
+      signingIn = false
     }
-    return (await getDoc(ref)).data()
+  },
+
+  async currentAccount() {
+    return auth.currentUser ? account(auth.currentUser) : null
+  },
+
+  watchApproval(uid, cb) {
+    return onSnapshot(doc(db, 'guardians', uid), (d) => cb(d.exists()), () => {})
+  },
+
+  // ---------- PARENTS AND GUARDIANS ----------
+  async parentSignIn() {
+    await signInWithPopup(auth, google())
+  },
+
+  async parentLook(code) {
+    await auth.authStateReady()
+    const me = auth.currentUser
+    if (!me) return { state: 'signedOut' }
+    const r = await getDoc(doc(db, 'requests', code))
+    if (!r.exists()) return { state: 'gone' }
+    const { uid, name } = r.data()
+    if (uid === me.uid) return { state: 'same' }
+    try {
+      return { state: (await getDoc(doc(db, 'guardians', uid))).exists() ? 'approved' : 'open', name, uid }
+    } catch {
+      return { state: 'taken' } // the rules only show an approval to whoever gave it
+    }
+  },
+
+  async parentApprove(code) {
+    const { uid } = (await getDoc(doc(db, 'requests', code))).data()
+    await setDoc(doc(db, 'guardians', uid), { uid, parentUid: auth.currentUser.uid, code, approvedAt: serverTimestamp() })
+  },
+
+  async parentWithdraw(code) {
+    const { uid } = (await getDoc(doc(db, 'requests', code))).data()
+    await deleteDoc(doc(db, 'guardians', uid))
+  },
+
+  // Google asks them to confirm first. Their data goes before the sign-in does,
+  // because the rules only let the owner delete it.
+  async deleteAccount(uid) {
+    await reauthenticateWithPopup(auth.currentUser, new GoogleAuthProvider())
+    const find = async (name, field) => (await getDocs(query(collection(db, name), where(field, '==', uid)))).docs
+    for (const o of await find('postOwners', 'uid')) {
+      const both = writeBatch(db)
+      both.delete(doc(db, 'posts', o.id))
+      both.delete(o.ref)
+      await both.commit()
+    }
+    const rest = [...(await find('posts', 'uid')), ...(await find('testimonies', 'uid')), ...(await find('liveSessions', 'hostUid'))]
+    await Promise.all(rest.map((d) => deleteDoc(d.ref)))
+    await deleteDoc(doc(db, 'devotionalOpens', uid))
+    await deleteDoc(doc(db, 'users', uid))
+    await deleteDoc(doc(db, 'guardians', uid))
+    await Promise.all((await find('requests', 'uid')).map((d) => deleteDoc(d.ref)))
+    await deleteDoc(doc(db, 'ages', uid))
+    await deleteUser(auth.currentUser)
   },
 
   async signOutUser() {
@@ -42,9 +142,13 @@ export const firestoreBackend = {
 
   onAuthChange(cb) {
     return onAuthStateChanged(auth, async (fbUser) => {
+      if (signingIn) return // signInWithGoogle hands the person over itself
       if (!fbUser) return cb(null)
-      const snap = await getDoc(doc(db, 'users', fbUser.uid))
-      cb(snap.exists() ? snap.data() : { uid: fbUser.uid, name: fbUser.displayName || 'Friend', photo: fbUser.photoURL || '' })
+      try {
+        cb(await account(fbUser))
+      } catch {
+        cb(null)
+      }
     })
   },
 
@@ -73,8 +177,12 @@ export const firestoreBackend = {
   },
 
   async createPost({ uid, authorName, kind, anonymous, text, verse, imageUrl }) {
-    await addDoc(collection(db, 'posts'), {
-      uid,
+    const ref = doc(collection(db, 'posts'))
+    const batch = writeBatch(db)
+    // Who wrote an anonymous prayer is kept where only they can read it.
+    if (anonymous) batch.set(doc(db, 'postOwners', ref.id), { uid })
+    batch.set(ref, {
+      uid: anonymous ? '' : uid,
       authorName: anonymous ? 'Anonymous' : authorName,
       kind: kind || 'word',
       anonymous: !!anonymous,
@@ -86,6 +194,11 @@ export const firestoreBackend = {
       reactions: { praying: 0, onFire: 0, blessed: 0, amen: 0 },
       reactedBy: {},
     })
+    await batch.commit()
+  },
+
+  async myAnonymousPosts(uid) {
+    return (await getDocs(query(collection(db, 'postOwners'), where('uid', '==', uid)))).docs.map((d) => d.id)
   },
 
   // One reaction per person: tapping again removes it, tapping another swaps it.
@@ -138,7 +251,7 @@ export const firestoreBackend = {
     const snap = await getDocs(collection(db, 'users'))
     return snap.docs.map((d) => {
       const u = d.data()
-      return { uid: u.uid, name: u.name, avatar: u.avatar || '', photo: u.photo || '', verifiedHost: !!u.verifiedHost }
+      return { uid: u.uid, name: u.name, avatar: u.avatar || '', photo: u.photo || '', verifiedHost: !!u.verifiedHost, dm: u.dm === true }
     })
   },
 
@@ -162,9 +275,11 @@ export const firestoreBackend = {
   },
 
   async encourageTestimony(testimonyId, uid) {
-    await updateDoc(doc(db, 'testimonies', testimonyId), {
-      encouragedCount: increment(1),
-      [`encouragedBy.${uid}`]: true,
+    const ref = doc(db, 'testimonies', testimonyId)
+    await runTransaction(db, async (tx) => {
+      const t = (await tx.get(ref)).data()
+      if (!t || t.encouragedBy?.[uid]) return
+      tx.update(ref, { encouragedCount: (t.encouragedCount || 0) + 1, [`encouragedBy.${uid}`]: true })
     })
   },
 

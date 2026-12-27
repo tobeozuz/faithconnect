@@ -5,7 +5,7 @@ import { applyTheme, loadTheme, palettes, type Theme } from '../lib/theme'
 import { Link, type Route } from '../router'
 import { cast, Person } from '../components/Person'
 import { btn } from '../components/ui'
-import { Avatar, card, field, pill, useAuth, type User } from './kit'
+import { Avatar, card, Dialog, field, pill, useAuth, type User } from './kit'
 import { shrink } from './photo'
 
 function Account({ user }: { user: User }) {
@@ -14,6 +14,7 @@ function Account({ user }: { user: User }) {
   const [name, setName] = useState(user.name)
   const [bio, setBio] = useState(user.bio ?? '')
   const [pic, setPic] = useState({ photo: me.photo ?? '', avatar: me.avatar ?? '' })
+  const [dm, setDm] = useState(user.dm !== false)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => { setPic({ photo: me.photo ?? '', avatar: me.avatar ?? '' }) }, [me.photo, me.avatar])
@@ -25,7 +26,7 @@ function Account({ user }: { user: User }) {
     e.preventDefault()
     if (!name.trim()) { setMsg('Please add a name.'); return }
     setBusy(true)
-    try { await data.updateProfile(user.uid, { name: name.trim(), bio: bio.trim(), ...pic }); await refresh(); setMsg('Saved') } catch { setMsg('That did not save. Please try again.') } finally { setBusy(false) }
+    try { await data.updateProfile(user.uid, { name: name.trim(), bio: bio.trim(), ...pic, ...(user.teen ? {} : { dm }) }); await refresh(); setMsg('Saved') } catch { setMsg('That did not save. Please try again.') } finally { setBusy(false) }
   }
   const initial = !pic.photo && !pic.avatar
   return (
@@ -38,8 +39,9 @@ function Account({ user }: { user: User }) {
       <fieldset><legend className="mb-2 font-bold">Or pick a picture</legend><div className="flex flex-wrap gap-2.5">
         <button type="button" aria-label="Use my initial" aria-pressed={initial} onClick={() => setPic({ photo: '', avatar: '' })} className={`grid size-15 place-items-center rounded-full border-4 bg-sky font-display text-xl font-extrabold text-deep ${initial ? 'border-tomato' : 'border-transparent'}`}>{name.trim().charAt(0).toUpperCase() || '?'}</button>
         {Object.entries(cast).map(([k, p], i) => <button key={k} type="button" aria-label={`Picture ${i + 1}`} aria-pressed={pic.avatar === k} onClick={() => setPic({ photo: '', avatar: k })} className={`size-15 overflow-hidden rounded-full border-4 ${pic.avatar === k ? 'border-tomato' : 'border-transparent'}`}><Person face {...p} className="block size-full rounded-full" /></button>)}</div></fieldset>
-      <label className="font-bold" htmlFor="me-name">Name<input id="me-name" value={name} onChange={e => { setName(e.target.value); setMsg('') }} className={`${field} mt-1.5`} /></label>
-      <label className="font-bold" htmlFor="me-bio">About you<textarea id="me-bio" rows={2} value={bio} onChange={e => { setBio(e.target.value); setMsg('') }} className={`${field} mt-1.5`} /></label>
+      <label className="font-bold" htmlFor="me-name">Name<input id="me-name" maxLength={80} value={name} onChange={e => { setName(e.target.value); setMsg('') }} className={`${field} mt-1.5`} /></label>
+      <label className="font-bold" htmlFor="me-bio">About you<textarea id="me-bio" maxLength={500} rows={2} value={bio} onChange={e => { setBio(e.target.value); setMsg('') }} className={`${field} mt-1.5`} /></label>
+      {!user.teen && <label className="flex min-h-11 cursor-pointer items-center gap-3 font-bold"><input id="me-dm" type="checkbox" checked={dm} onChange={e => { setDm(e.target.checked); setMsg('') }} className="size-6 accent-tomato" />Members can start a chat with me</label>}
       <div className="flex flex-wrap items-center gap-4"><button disabled={busy} className={btn.tomato}>{busy ? 'Saving' : 'Save profile'}</button><span role="status" className="font-bold">{msg}</span>
         <button type="button" onClick={signOut} className="ml-auto flex min-h-11 items-center gap-2 font-bold"><LogOut size={20} aria-hidden />Sign out</button></div>
     </form>
@@ -62,14 +64,35 @@ function Appearance() {
   )
 }
 
-const links: [Route, string][] = [['about', 'About Faith Connect'], ['curious', 'Just curious about faith?'], ['rise', 'Rise: our music and films'], ['join', 'Get involved or contact us']]
+const links: [Route, string][] = [['about', 'About Faith Connect'], ['curious', 'Just curious about faith?'], ['rise', 'Rise: our music and films'], ['join', 'Get involved or contact us'], ['privacy', 'Privacy Policy'], ['terms', 'Terms of Use']]
+
+export function DeleteAccount({ user, plain }: { user: User; plain?: boolean }) {
+  const { signOut } = useAuth()
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const remove = async () => {
+    setBusy(true); setError('')
+    try { await data.deleteAccount(user.uid); await signOut() } catch { setError('Your account was not fully deleted. Please try again.'); setBusy(false) }
+  }
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)} className={`min-h-11 justify-self-start font-bold underline ${plain ? '' : 'px-2 text-link'}`}>Delete my account</button>
+      {open && <Dialog title="Delete your account?" close={() => setOpen(false)}>
+        <p className="text-lg">This removes your profile, posts, prayers, testimonies, streak and live rooms for good. Messages you sent stay with the people you sent them to.</p>
+        <button type="button" disabled={busy} onClick={remove} className={`${btn.tomato} mt-6 w-full`}>{busy ? 'Deleting' : 'Delete everything'}</button>
+        <p role="alert" className="mt-4 font-bold text-link empty:hidden">{error}</p>
+      </Dialog>}
+    </>
+  )
+}
 export function Settings() {
   const { user, need } = useAuth()
   return (
     <div className="mx-auto grid max-w-[1120px] items-start gap-5 px-[clamp(16px,3vw,40px)] pt-6 lg:grid-cols-2">
       {user ? <Account key={user.uid} user={user} /> : <section className="flex min-h-80 flex-col justify-between gap-8 rounded-[28px] bg-sun p-7 text-deep"><Avatar name="?" size="size-16" /><div><h2 className="text-[36px]!">Make it yours</h2><p className="mt-3 max-w-md text-lg font-medium">Sign in to add your name and picture, post, chat and join live services.</p><button type="button" onClick={() => need('Join Faith Connect', () => {})} className={`${btn.deep} mt-6`}>Sign in</button></div></section>}
       <div className="grid gap-5"><Appearance />
-        <nav aria-label="More" className={`${card} py-2!`}>{links.map(([to, n]) => <Link key={to} to={to} className="flex min-h-15 items-center justify-between border-b border-line text-lg font-bold no-underline last:border-0">{n}<ArrowRight size={20} aria-hidden /></Link>)}</nav></div>
+        <nav aria-label="More" className={`${card} py-2!`}>{links.map(([to, n]) => <Link key={to} to={to} className="flex min-h-15 items-center justify-between border-b border-line text-lg font-bold no-underline last:border-0">{n}<ArrowRight size={20} aria-hidden /></Link>)}</nav>{user && <DeleteAccount user={user} />}</div>
     </div>
   )
 }

@@ -8,10 +8,12 @@ import { App } from './app/App'
 import { About } from './pages/About'
 import { Curious } from './pages/Curious'
 import { Rise } from './pages/Rise'
+import { Privacy, Terms } from './pages/Legal'
+import { Parent } from './pages/Parent'
 import { Join } from './pages/Join'
 
 applyTheme(loadTheme())
-const pages: Record<SiteRoute, () => React.ReactNode> = { about: About, curious: Curious, rise: Rise, join: Join }
+const pages: Record<SiteRoute, () => React.ReactNode> = { about: About, curious: Curious, rise: Rise, join: Join, privacy: Privacy, terms: Terms, parent: Parent }
 
 function Site() {
   const route = useRoute()

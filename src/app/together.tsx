@@ -61,21 +61,23 @@ function ChatList() {
   const list = useList<Convo>('subscribeConversations', user.uid)
   const [open, setOpen] = useState<Convo | null>(null)
   const [picking, setPicking] = useState(false)
-  const start = async (uid: string, name: string) => { const c = (await data.getOrCreateConversation(user.uid, user.name, uid, name)) as Convo; setPicking(false); setOpen(c) }
+  const [error, setError] = useState('')
+  const start = async (uid: string, name: string) => { try { const c = (await data.getOrCreateConversation(user.uid, user.name, uid, name)) as Convo; setPicking(false); setOpen(c) } catch { setError(`${name} isn't taking messages right now.`) } }
   if (open) return <Thread convo={open} back={() => setOpen(null)} />
-  const others = Object.values(people).filter(p => p.uid !== user.uid)
+  const others = Object.values(people).filter(p => p.uid !== user.uid && p.dm)
   return (
     <div className="grid max-w-2xl gap-4">
-      <button type="button" onClick={() => setPicking(true)} className={`${btn.tomato} justify-self-start`}><Plus size={21} aria-hidden />New chat</button>
+      <button type="button" onClick={() => { setError(''); setPicking(true) }} className={`${btn.tomato} justify-self-start`}><Plus size={21} aria-hidden />New chat</button>
       {list?.map(c => { const o = c.participantUids.find(u => u !== user.uid) ?? '', name = people[o]?.name ?? c.participantNames?.[o] ?? 'Someone'; return <button key={c.id} type="button" onClick={() => setOpen(c)} className={`${card} flex items-center gap-4 text-left`}><Avatar uid={o} name={name} /><span className="flex-1"><b className="text-lg">{name}</b><span className="block truncate text-soft">{c.lastMessage?.replace('🙏 ', '') || 'Say hello'}</span></span><span className="shrink-0 text-sm text-soft">{ago(c.lastMessageAt)}</span></button> })}
       {list?.length === 0 && <Empty>No messages yet. Check on somebody.</Empty>}
-      {picking && <Dialog title="Who to?" close={() => setPicking(false)}><div className="grid gap-2">{others.map(p => <button key={p.uid} type="button" onClick={() => start(p.uid, p.name)} className="flex min-h-16 items-center gap-4 rounded-2xl bg-mist p-3 text-left"><Avatar uid={p.uid} name={p.name} /><span><b className="text-lg">{p.name}</b>{p.verifiedHost && <span className="block text-sm text-soft">Verified host</span>}</span></button>)}{!others.length && <Empty>Nobody else has joined yet.</Empty>}</div></Dialog>}
+      {picking && <Dialog title="Who to?" close={() => setPicking(false)}><div className="grid gap-2">{others.map(p => <button key={p.uid} type="button" onClick={() => start(p.uid, p.name)} className="flex min-h-16 items-center gap-4 rounded-2xl bg-mist p-3 text-left"><Avatar uid={p.uid} name={p.name} /><span><b className="text-lg">{p.name}</b>{p.verifiedHost && <span className="block text-sm text-soft">Verified host</span>}</span></button>)}{!others.length && <Empty>Nobody is open to messages yet.</Empty>}<p role="alert" className="font-bold text-link empty:hidden">{error}</p></div></Dialog>}
     </div>
   )
 }
 
 export function Chats() {
   const { user, need } = useAuth()
+  if (user?.teen) return <div className={wrap}><div className="rounded-[32px] bg-deep p-8 text-white sm:p-10"><h2>Private chats open when you turn 18</h2><p className="mt-4 max-w-lg text-lg text-white/85">Until then, nobody can message you privately. You can still talk with everyone in the feed and in live rooms.</p><div className="mt-7 flex flex-wrap gap-3"><Link to="home" className={btn.sun}>Go to the feed</Link><Link to="live" className={btn.white}>Find a live room</Link></div></div></div>
   return <div className={wrap}>{user ? <ChatList key={user.uid} /> : (
     <div className="grid overflow-hidden rounded-[32px] bg-deep text-white md:grid-cols-2"><div className="self-center p-8 sm:p-10"><h2>Talk to someone who gets it</h2><p className="mt-4 text-lg text-white/85">Message other members, and send “Pray for me” when words are hard.</p><button type="button" onClick={() => need('Sign in to chat', () => {})} className={`${btn.sun} mt-7`}>Start a chat</button></div><div className="h-72 md:h-[430px]"><Person wide {...cast.music} /></div></div>)}</div>
 }

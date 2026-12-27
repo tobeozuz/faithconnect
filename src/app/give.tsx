@@ -2,10 +2,12 @@ import { ArrowUpRight } from 'lucide-react'
 import { config } from '../config'
 import { Link } from '../router'
 import { btn } from '../components/ui'
+import { useAuth } from './kit'
 
 const uses = [['Hosting', 'Servers, storage and, later, live video. This is what grows as more people join.', 'bg-sun'], ['Content', 'Devotionals, and good things to read, watch and sing.', 'bg-blush'], ['Outreach', 'Getting the app to young people who have never heard of it.', 'bg-tomato']]
 
 export function GivePage() {
+  const { user } = useAuth()
   const ways = config.giving.filter(g => g.url)
   return (
     <>
@@ -21,7 +23,7 @@ export function GivePage() {
         <div className="wrap grid gap-x-16 gap-y-12 md:grid-cols-2">
           <div>
             <h2>Ways to give</h2>
-            {ways.length
+            {user?.teen ? <p className="mt-5 max-w-md text-lg font-medium">Giving money is for people 18 and over. You already help by praying and showing up.</p> : ways.length
               ? <div className="mt-7 grid max-w-sm gap-3">{ways.map(w => <a key={w.name} href={w.url} target="_blank" rel="noopener" className={btn.deep}>{w.name}<ArrowUpRight size={20} aria-hidden /></a>)}</div>
               : <p className="mt-5 max-w-md text-lg font-medium">Online giving isn't open yet. When it is, the links will be right here, through a provider such as Stripe, PayPal or Tithe.ly. We will never ask for card details in a message.</p>}
           </div>

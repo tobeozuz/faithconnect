@@ -1,53 +1,119 @@
 rules_version = '2';
-// Starting rules for Faith Connect. Test them in the Firebase console's Rules
-// Playground before inviting anyone, and tighten the shared counters over time.
+// Rules for Faith Connect. Members are adults, and 13 to 17 year olds whose parent
+// or guardian has said yes. Nobody else can read anything that people share.
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
-    function mine(d) { return signedIn() && d.uid == request.auth.uid; }
+    function me() { return request.auth.uid; }
+    function mine(d) { return signedIn() && d.uid == me(); }
     function onlyChanges(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+    function age(id) { return /databases/$(database)/documents/ages/$(id); }
+    function guardian(id) { return /databases/$(database)/documents/guardians/$(id); }
+    function profile(id) { return /databases/$(database)/documents/users/$(id); }
+    function adult(id) { return get(age(id)).data.adultOn <= request.time; }
+    function member() { return signedIn() && exists(age(me())) && (adult(me()) || exists(guardian(me()))); }
+    function words(t, most) { return t is string && t.size() <= most; }
 
-    // The feed, testimonies and profiles are open to people who are just looking
-    // around. Everything else needs a signed-in account.
+    // The day someone turns 18. Set once when they join, readable only by them.
+    // 1827 days is five years, so the youngest possible member is 13.
+    match /ages/{id} {
+      allow read, delete: if signedIn() && me() == id;
+      allow create: if signedIn() && me() == id
+        && request.resource.data.keys().hasOnly(['uid', 'adultOn', 'agreedAt']) && request.resource.data.uid == id
+        && request.resource.data.adultOn is timestamp && request.resource.data.adultOn <= request.time + duration.value(1827, 'd')
+        && request.resource.data.agreedAt == request.time;
+    }
+    // A teenager's request. The id is a long random code, sent to a parent as a link.
+    match /requests/{code} {
+      allow get: if signedIn();
+      allow list, delete: if mine(resource.data);
+      allow create: if mine(request.resource.data) && request.resource.data.keys().hasOnly(['uid', 'name']) && words(request.resource.data.name, 80);
+    }
+    // A parent's yes. It needs the code and a different account, not a minor's.
+    match /guardians/{id} {
+      allow get: if signedIn() && (me() == id || resource == null || resource.data.parentUid == me());
+      allow create: if signedIn() && me() != id
+        && request.resource.data.keys().hasOnly(['uid', 'parentUid', 'code', 'approvedAt'])
+        && request.resource.data.uid == id && request.resource.data.parentUid == me() && request.resource.data.approvedAt == request.time
+        && get(/databases/$(database)/documents/requests/$(request.resource.data.code)).data.uid == id
+        && (!exists(age(me())) || adult(me()));
+      allow delete: if signedIn() && (me() == id || resource.data.parentUid == me());
+    }
+
     match /users/{id} {
-      allow read: if true;
-      // Nobody can make themselves a verified host. Set verifiedHost in the console.
-      allow create: if signedIn() && request.auth.uid == id && !('verifiedHost' in request.resource.data);
-      allow update: if signedIn() && request.auth.uid == id && onlyChanges(['name', 'bio', 'avatar', 'photo', 'church']);
+      allow read: if member() || (signedIn() && me() == id);
+      // Nobody can make themselves a verified host: that field is only set in the console.
+      // dm is "members can message me". It stays false for everyone under 18.
+      allow create: if member() && me() == id
+        && request.resource.data.keys().hasOnly(['uid', 'name', 'photo', 'avatar', 'bio', 'church', 'dm', 'createdAt'])
+        && request.resource.data.uid == id && words(request.resource.data.name, 80)
+        && (request.resource.data.dm == false || adult(me()));
+      allow update: if member() && me() == id && onlyChanges(['name', 'bio', 'avatar', 'photo', 'church', 'dm'])
+        && words(request.resource.data.name, 80) && words(request.resource.data.bio, 500)
+        && (request.resource.data.dm == false || adult(me()));
+      allow delete: if signedIn() && me() == id;
     }
+
+    // An anonymous prayer carries no account id. Who wrote it is kept apart, in
+    // postOwners, where only the writer can read it.
     match /posts/{id} {
-      allow read: if true;
-      allow create: if mine(request.resource.data);
-      allow update: if (signedIn() && onlyChanges(['reactions', 'reactedBy'])) || (mine(resource.data) && onlyChanges(['answered']));
-      allow delete: if mine(resource.data);
+      function owner() { return /databases/$(database)/documents/postOwners/$(id); }
+      function wroteIt() {
+        return signedIn() && (resource.data.uid == me()
+          || (resource.data.anonymous == true && exists(owner()) && get(owner()).data.uid == me()));
+      }
+      allow read: if member() || mine(resource.data);
+      allow create: if member() && words(request.resource.data.text, 5000) && (
+        (request.resource.data.anonymous == false && request.resource.data.uid == me())
+        || (request.resource.data.anonymous == true && request.resource.data.uid == ''
+            && request.resource.data.authorName == 'Anonymous' && getAfter(owner()).data.uid == me()));
+      allow update: if member() && (
+        (onlyChanges(['reactions', 'reactedBy'])
+          && request.resource.data.reactedBy.diff(resource.data.reactedBy).affectedKeys().hasOnly([me()]))
+        || (onlyChanges(['answered']) && wroteIt()));
+      allow delete: if wroteIt();
     }
-    // Reports can be sent by anyone signed in and read only in the console.
+    match /postOwners/{id} {
+      allow read, delete: if mine(resource.data);
+      allow create: if mine(request.resource.data) && !exists(/databases/$(database)/documents/posts/$(id));
+    }
+
+    // Anyone signed in can send a report. Reports are read only in the console.
     match /reports/{id} {
-      allow create: if signedIn() && request.resource.data.by == request.auth.uid;
+      allow create: if member() && request.resource.data.by == me();
     }
     match /testimonies/{id} {
-      allow read: if true;
-      allow create: if mine(request.resource.data);
-      allow update: if signedIn() && onlyChanges(['encouragedCount', 'encouragedBy']);
+      allow read: if member() || mine(resource.data);
+      allow create: if member() && mine(request.resource.data) && words(request.resource.data.text, 5000);
+      allow update: if member() && onlyChanges(['encouragedCount', 'encouragedBy'])
+        && request.resource.data.encouragedBy.diff(resource.data.encouragedBy).affectedKeys().hasOnly([me()]);
       allow delete: if mine(resource.data);
     }
     match /devotionalOpens/{id} {
-      allow read, write: if signedIn() && request.auth.uid == id;
+      allow read, write: if signedIn() && me() == id;
     }
     match /conversations/{id} {
-      allow read, update: if signedIn() && request.auth.uid in resource.data.participantUids;
-      allow create: if signedIn() && request.auth.uid in request.resource.data.participantUids;
+      allow read: if signedIn() && me() in resource.data.participantUids;
+      // Private chats are between two adults, and only if the other person allows them.
+      function open(id) { return adult(id) && (id == me() || get(profile(id)).data.dm == true); }
+      allow create: if signedIn() && me() in request.resource.data.participantUids && request.resource.data.participantUids.size() == 2
+        && open(request.resource.data.participantUids[0]) && open(request.resource.data.participantUids[1]);
+      allow update: if signedIn() && me() in resource.data.participantUids && onlyChanges(['lastMessage', 'lastMessageAt']);
       match /messages/{m} {
-        function inside() { return signedIn() && request.auth.uid in get(/databases/$(database)/documents/conversations/$(id)).data.participantUids; }
+        function inside() { return signedIn() && me() in get(/databases/$(database)/documents/conversations/$(id)).data.participantUids; }
         allow read: if inside();
-        allow create: if inside() && mine(request.resource.data);
+        allow create: if inside() && mine(request.resource.data) && words(request.resource.data.text, 5000);
       }
     }
     match /liveSessions/{id} {
-      function verified() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('verifiedHost', false) == true; }
-      allow read: if true;
-      allow create: if signedIn() && request.resource.data.hostUid == request.auth.uid && (request.resource.data.category == 'live' || verified());
-      allow update: if signedIn() && (onlyChanges(['chat']) || (resource.data.hostUid == request.auth.uid && onlyChanges(['status', 'startedAt', 'endedAt'])));
+      function verified() { return get(/databases/$(database)/documents/users/$(me())).data.get('verifiedHost', false) == true; }
+      allow read: if member() || (signedIn() && resource.data.hostUid == me());
+      allow create: if member() && request.resource.data.hostUid == me() && (request.resource.data.category == 'live' || verified());
+      // Members can add one message at a time. Only the host starts or ends it.
+      allow update: if member() && (
+        (onlyChanges(['chat']) && request.resource.data.chat.size() == resource.data.chat.size() + 1)
+        || (resource.data.hostUid == me() && onlyChanges(['status', 'startedAt', 'endedAt'])));
+      allow delete: if signedIn() && resource.data.hostUid == me();
     }
   }
 }
